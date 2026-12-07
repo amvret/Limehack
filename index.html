@@ -659,7 +659,8 @@ function renderTx(kind) {
       <td><span class="pill ${s}">${statusLabel[s]}</span></td>
       <td><div class="actions">${s === 'pending' ? `
         <button class="btn btn-ok btn-sm" data-ok="${esc(x.id)}">Valider</button>
-        <button class="btn btn-danger btn-sm" data-ko="${esc(x.id)}">Rejeter</button>` : ''}</div></td>
+        <button class="btn btn-danger btn-sm" data-ko="${esc(x.id)}">Rejeter</button>` : ''}${kind === 'retraits' ? `
+        <button class="btn btn-ghost btn-sm" data-rm="${esc(x.id)}" title="Supprimer ce retrait" aria-label="Supprimer ce retrait">🗑️</button>` : ''}</div></td>
     </tr>`;
   }).join('') : `<tr><td colspan="5"><div class="empty"><b>Aucune opération</b>Rien à afficher avec ces filtres.</div></td></tr>`;
   const total = rows.reduce((s, x) => s + getAmt(x), 0);
@@ -676,8 +677,33 @@ function renderTx(kind) {
     if (t.dataset.copy) copy(t.dataset.copy);
     if (t.dataset.ok) processTx(kind, t.dataset.ok, true);
     if (t.dataset.ko) processTx(kind, t.dataset.ko, false);
+    if (t.dataset.rm) deleteTx(kind, t.dataset.rm);
   });
 });
+
+async function deleteTx(kind, id) {
+  const x = state[kind].find(t => t.id === id); if (!x) return;
+  const uid = getUid(x), amt = getAmt(x), pending = getStatus(x) === 'pending';
+  const r = await confirmDialog({
+    title: 'Supprimer ce retrait ?',
+    body: `Retrait de <b>${money(amt)}</b> pour <b>${esc(userLabel(uid))}</b> (${statusLabel[getStatus(x)].toLowerCase()}). Il sera supprimé définitivement de la base.`,
+    okLabel: 'Supprimer', cls: 'btn-danger',
+    checks: pending && uid ? [{ label: `Rembourser ${money(amt)} sur le solde de l'utilisateur (si le solde a déjà été débité à la demande)`, checked: false }] : []
+  });
+  if (!r) return;
+  const refund = r.checks[0] === true;
+  try {
+    await runTransaction(db, async tx => {
+      const ref = doc(db, kind, id);
+      if (refund) tx.update(doc(db, 'users', uid), { solde: increment(amt) });
+      tx.delete(ref);
+    });
+    state[kind] = state[kind].filter(t => t.id !== id);
+    const u = userById(uid); if (u && refund) u.solde = (Number(u.solde) || 0) + amt;
+    renderAll();
+    toast('Retrait supprimé', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
 
 async function processTx(kind, id, approve) {
   const x = state[kind].find(t => t.id === id); if (!x) return;
