@@ -182,6 +182,7 @@ td.num{font-variant-numeric:tabular-nums;font-weight:700}
       <button class="icon-btn hamb" id="btn-hamb" aria-label="Menu">☰</button>
       <h2 id="pageTitle">Tableau de bord</h2>
       <span class="chip" id="adminChip">Admin</span>
+      <button class="icon-btn" id="btn-pw" title="Changer mon mot de passe" aria-label="Mon mot de passe">🔑</button>
       <button class="icon-btn" id="btn-refresh" title="Actualiser les données" aria-label="Actualiser">⟳</button>
       <button class="icon-btn" id="btn-theme" title="Changer de thème" aria-label="Thème">🌙</button>
     </header>
@@ -277,20 +278,23 @@ td.num{font-variant-numeric:tabular-nums;font-weight:700}
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, onAuthStateChanged, signOut, signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, onAuthStateChanged, signOut, signInWithEmailAndPassword, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 import { getFirestore, collection, getDocs, doc, updateDoc, deleteDoc, runTransaction, increment, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig = { apiKey: "AIzaSyADhWGR73RQwOYDbaCkqrXh5nd6wn9_8Tc", projectId: "evbox-35d7e", authDomain: "evbox-35d7e.firebaseapp.com", appId: "1:875584863799:web:3458424e776c7e71f549b2" };
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
+const functions = getFunctions(app); // région par défaut : us-central1
 
 /* 🚨 METTEZ VOTRE UID ICI */
-const ADMIN_UID = "SOYN79S85Gb4n1kTn0e6pSojZrW2"; 
-/* Noms des collections Firestore pour les dépôts et retraits */
+const ADMIN_UID = "SOYN79S85Gb4n1kTn0e6pSojZrW2";
 /* Si ton site évbox transforme le numéro en faux e-mail, mets ici le domaine utilisé */
 const PHONE_EMAIL_DOMAIN = 'evbox.com';
 const toEmail = id => id.includes('@') ? id : id.replace(/\s/g, '') + '@' + PHONE_EMAIL_DOMAIN;
+
+/* Noms des collections Firestore pour les dépôts et retraits */
 const COL_DEPOTS = 'depots';
 const COL_RETRAITS = 'retraits';
 
@@ -587,10 +591,28 @@ function editUser(id) {
     <div class="field"><label>Ajustement rapide du solde</label>
       <div class="adjust"><input class="input" id="e-adj" type="number" min="0" placeholder="Montant">
       <button class="btn btn-ok btn-sm" data-adj="1">+ Créditer</button><button class="btn btn-danger btn-sm" data-adj="-1">− Débiter</button></div></div>
+    <div class="field"><label>Nouveau mot de passe de l'utilisateur</label>
+      <div class="adjust"><input class="input" id="e-pw" type="password" autocomplete="new-password" placeholder="6 caractères minimum">
+      <button class="btn btn-ghost btn-sm" id="e-gen" type="button">Générer</button></div>
+      <button class="btn btn-primary btn-sm" id="e-setpw" type="button" style="margin-top:8px">Changer le mot de passe</button></div>
     <details><summary style="cursor:pointer;color:var(--muted);font-size:12px">Tous les champs</summary>
       <dl class="kv"><dt>uid</dt><dd>${esc(id)}</dd>${Object.entries(u).filter(([k]) => k !== 'id').map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</dd>`).join('')}</dl></details>
     <div class="modal-foot"><button class="btn btn-ghost" data-no>Fermer</button><button class="btn btn-primary" data-save>Enregistrer</button></div>`);
   $('[data-no]', o).onclick = closeModal;
+  $('#e-gen', o).onclick = async () => {
+    const p = genPassword(); const i = $('#e-pw', o); i.value = p; i.type = 'text';
+    try { await navigator.clipboard.writeText(p); toast('Mot de passe généré et copié', 'ok'); } catch { toast('Mot de passe généré', 'ok'); }
+  };
+  $('#e-setpw', o).onclick = async () => {
+    const pw = $('#e-pw', o).value, btn = $('#e-setpw', o);
+    if (pw.length < 6) { toast('6 caractères minimum', 'err'); return; }
+    btn.disabled = true;
+    try {
+      await httpsCallable(functions, 'adminSetPassword')({ uid: id, password: pw });
+      toast('Mot de passe modifié', 'ok'); $('#e-pw', o).value = ''; $('#e-pw', o).type = 'password';
+    } catch (err) { toast(pwError(err), 'err'); }
+    btn.disabled = false;
+  };
   $$('[data-adj]', o).forEach(b => b.onclick = async () => {
     const amt = Number($('#e-adj', o).value);
     if (!amt || amt <= 0) { toast('Entrez un montant valide', 'err'); return; }
@@ -687,6 +709,45 @@ async function processTx(kind, id, approve) {
     toast(approve ? 'Opération validée' : 'Opération rejetée', 'ok');
   } catch (e) { toast(e.message, 'err'); }
 }
+
+/* ---------- Mots de passe ---------- */
+function genPassword(n = 10) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const a = new Uint32Array(n); crypto.getRandomValues(a);
+  return [...a].map(v => chars[v % chars.length]).join('');
+}
+function pwError(e) {
+  const c = e.code || '';
+  if (c.includes('not-found')) return "La fonction « adminSetPassword » n'est pas déployée sur Firebase.";
+  if (c.includes('permission-denied')) return 'Refusé : seul le compte admin peut faire ça.';
+  if (c.includes('unauthenticated')) return 'Session expirée, reconnecte-toi.';
+  if (c.includes('wrong-password') || c.includes('invalid-credential')) return 'Mot de passe actuel incorrect.';
+  if (c.includes('weak-password')) return 'Mot de passe trop faible (6 caractères minimum).';
+  if (c.includes('requires-recent-login')) return 'Reconnecte-toi puis réessaie.';
+  return e.message || 'Erreur inconnue';
+}
+$('#btn-pw').onclick = () => {
+  const o = openModal(`
+    <h3>Mon mot de passe</h3>
+    <div class="sub">Compte administrateur</div>
+    <div class="field"><label>Mot de passe actuel</label><input class="input" id="m-old" type="password" autocomplete="current-password"></div>
+    <div class="field"><label>Nouveau mot de passe</label><input class="input" id="m-new" type="password" autocomplete="new-password" placeholder="6 caractères minimum"></div>
+    <div class="field"><label>Confirmer le nouveau mot de passe</label><input class="input" id="m-new2" type="password" autocomplete="new-password"></div>
+    <div class="modal-foot"><button class="btn btn-ghost" data-no>Annuler</button><button class="btn btn-primary" data-save>Modifier</button></div>`);
+  $('[data-no]', o).onclick = closeModal;
+  $('[data-save]', o).onclick = async () => {
+    const old = $('#m-old', o).value, n1 = $('#m-new', o).value, n2 = $('#m-new2', o).value, user = auth.currentUser;
+    if (!old || !n1) { toast('Remplis tous les champs', 'err'); return; }
+    if (n1.length < 6) { toast('6 caractères minimum', 'err'); return; }
+    if (n1 !== n2) { toast('Les deux mots de passe sont différents', 'err'); return; }
+    const btn = $('[data-save]', o); btn.disabled = true;
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, old));
+      await updatePassword(user, n1);
+      closeModal(); toast('Mot de passe modifié', 'ok');
+    } catch (e) { toast(pwError(e), 'err'); btn.disabled = false; }
+  };
+};
 
 /* Onglet initial via l'URL */
 const h = location.hash.slice(1);
