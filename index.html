@@ -386,7 +386,10 @@ const skeleton = (cols, n = 5) => Array.from({ length: n }, () => `<tr class="sk
 /* ---------- Auth ---------- */
 onAuthStateChanged(auth, user => {
   if (!user || user.uid !== ADMIN_UID) {
-    $('#gate').innerHTML = `<div class="box"><h1 style="color:var(--danger)">Accès refusé</h1><p>Ce panneau est réservé à l'administrateur.</p><p style="margin-top:16px"><a href="connexion.html" class="btn btn-primary" style="text-decoration:none">Se connecter</a></p></div>`;
+    $('#gate').innerHTML = `<div class="box"><h1 style="color:var(--danger)">Accès refusé</h1>
+      <p>Ce panneau est réservé à l'administrateur.</p>
+      <p style="margin-top:12px">Connecté : <b style="word-break:break-all">${user ? esc(user.uid) : 'personne'}</b></p>
+      <p style="margin-top:16px"><a href="connexion.html" class="btn btn-primary" style="text-decoration:none">Se connecter</a></p></div>`;
     return;
   }
   $('#gate').hidden = true; $('#app').hidden = false;
